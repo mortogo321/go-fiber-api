@@ -27,4 +27,5 @@ formatters:
     - goimports
   settings:
     goimports:
-      local-prefixes: github.com/mortogo321/go-fiber-api
+      local-prefixes:
+        - github.com/mortogo321/go-fiber-api

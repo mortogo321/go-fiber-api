@@ -1,29 +1,18 @@
 package middleware
 
 import (
-	"log"
-	"time"
+	"io"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/logger"
 )
 
-// LoggerMiddleware logs each request with method, path, status code, and duration.
-func LoggerMiddleware() fiber.Handler {
-	return func(c *fiber.Ctx) error {
-		start := time.Now()
-
-		err := c.Next()
-
-		duration := time.Since(start)
-		status := c.Response().StatusCode()
-
-		log.Printf("%-7s %s -> %d (%s)",
-			c.Method(),
-			c.Path(),
-			status,
-			duration.Round(time.Microsecond),
-		)
-
-		return err
-	}
+// Logger writes one line per request to out. Fiber's logger runs the error handler first,
+// so a failed request is logged with the status the client received.
+func Logger(out io.Writer) fiber.Handler {
+	return logger.New(logger.Config{
+		Format:     "${time} ${requestid} ${method} ${path} -> ${status} (${latency})\n",
+		TimeFormat: "2006/01/02 15:04:05",
+		Stream:     out,
+	})
 }

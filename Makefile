@@ -1,10 +1,10 @@
 .PHONY: build run test test-cover vet lint tidy vuln docker-build docker-up docker-down
 
 build:
-	go build -trimpath -ldflags="-s -w" -o server .
+	go build -trimpath -ldflags="-s -w" -o bin/server .
 
 run: build
-	./server
+	./bin/server
 
 test:
 	go test -race -cover ./...
