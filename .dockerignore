@@ -1,6 +1,9 @@
+# Version control and CI
+.git
+.github
+
 # Binaries
-server
-server.exe
+bin/
 
 # Go build cache / test artifacts
 *.test

@@ -2,7 +2,8 @@ package database
 
 import (
 	"context"
-	"log"
+	"fmt"
+	"strings"
 
 	"github.com/redis/go-redis/v9"
 
@@ -10,15 +11,23 @@ import (
 )
 
 // ConnectRedis initializes and verifies a Redis client connection.
-func ConnectRedis(cfg *config.Config) *redis.Client {
-	rdb := redis.NewClient(&redis.Options{
-		Addr: cfg.RedisURL,
-	})
-
-	if err := rdb.Ping(context.Background()).Err(); err != nil {
-		log.Fatalf("failed to connect to redis: %v", err)
+func ConnectRedis(ctx context.Context, cfg *config.Config) (*redis.Client, error) {
+	opts, err := redisOptions(cfg.RedisURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse REDIS_URL: %w", err)
 	}
 
-	log.Println("connected to Redis")
-	return rdb
+	rdb := redis.NewClient(opts)
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		return nil, fmt.Errorf("connect to redis: %w", err)
+	}
+	return rdb, nil
+}
+
+// redisOptions accepts a redis:// or rediss:// URL, or the bare host:port that REDIS_URL used to hold.
+func redisOptions(rawURL string) (*redis.Options, error) {
+	if !strings.Contains(rawURL, "://") {
+		rawURL = "redis://" + rawURL
+	}
+	return redis.ParseURL(rawURL)
 }

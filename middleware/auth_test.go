@@ -1,184 +1,115 @@
 package middleware
 
 import (
-	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/mortogo321/go-fiber-api/utils"
 )
 
 const testJWTSecret = "test-secret-key"
 
-func generateTestToken(t *testing.T, secret string, userID float64, role string, expiry time.Duration) string {
+func signedToken(t *testing.T, secret string, expiry time.Duration) string {
 	t.Helper()
-	claims := jwt.MapClaims{
-		"user_id": userID,
-		"role":    role,
-		"exp":     time.Now().Add(expiry).Unix(),
-		"iat":     time.Now().Unix(),
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	tokenString, err := token.SignedString([]byte(secret))
+	token, err := utils.GenerateToken(42, "admin", secret, expiry)
 	if err != nil {
-		t.Fatalf("failed to sign token: %v", err)
+		t.Fatalf("sign token: %v", err)
 	}
-	return tokenString
+	return token
 }
 
-func setupAuthTestApp() *fiber.App {
+// getProtected sends header to a route behind JWTMiddleware that answers with the token claims.
+func getProtected(t *testing.T, header string) (status int, claims utils.JWTClaims) {
+	t.Helper()
 	app := fiber.New()
-	app.Use(JWTMiddleware(testJWTSecret))
-	app.Get("/protected", func(c *fiber.Ctx) error {
-		userID := c.Locals("user_id")
-		role := c.Locals("role")
-		return c.JSON(fiber.Map{
-			"user_id": userID,
-			"role":    role,
-		})
+	app.Get("/protected", JWTMiddleware(testJWTSecret), func(c fiber.Ctx) error {
+		claims, err := Claims(c)
+		if err != nil {
+			return err
+		}
+		return c.JSON(claims)
 	})
-	return app
-}
 
-func TestJWTMiddleware_MissingAuthHeader_Returns401(t *testing.T) {
-	app := setupAuthTestApp()
-
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/protected", http.NoBody)
-	resp, err := app.Test(req, -1)
-	if err != nil {
-		t.Fatalf("request failed: %v", err)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/protected", http.NoBody)
+	if header != "" {
+		req.Header.Set(fiber.HeaderAuthorization, header)
 	}
-
-	if resp.StatusCode != fiber.StatusUnauthorized {
-		t.Errorf("expected status %d, got %d", fiber.StatusUnauthorized, resp.StatusCode)
-	}
-
-	body, _ := io.ReadAll(resp.Body)
-	defer func() { _ = resp.Body.Close() }()
-
-	var result map[string]interface{}
-	if err := json.Unmarshal(body, &result); err != nil {
-		t.Fatalf("failed to unmarshal response: %v", err)
-	}
-
-	if result["success"] != false {
-		t.Errorf("expected success false, got %v", result["success"])
-	}
-}
-
-func TestJWTMiddleware_InvalidToken_Returns401(t *testing.T) {
-	app := setupAuthTestApp()
-
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/protected", http.NoBody)
-	req.Header.Set("Authorization", "Bearer invalid-token-string")
-
-	resp, err := app.Test(req, -1)
+	resp, err := app.Test(req)
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != fiber.StatusUnauthorized {
-		t.Errorf("expected status %d, got %d", fiber.StatusUnauthorized, resp.StatusCode)
+	if resp.StatusCode == fiber.StatusOK {
+		if err := json.NewDecoder(resp.Body).Decode(&claims); err != nil {
+			t.Fatalf("decode claims: %v", err)
+		}
 	}
+	return resp.StatusCode, claims
 }
 
-func TestJWTMiddleware_ExpiredToken_Returns401(t *testing.T) {
-	app := setupAuthTestApp()
-
-	// Generate a token that expired 1 hour ago.
-	expiredToken := generateTestToken(t, testJWTSecret, 1, "user", -1*time.Hour)
-
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/protected", http.NoBody)
-	req.Header.Set("Authorization", "Bearer "+expiredToken)
-
-	resp, err := app.Test(req, -1)
+func TestJWTMiddleware_Rejects(t *testing.T) {
+	otherAlgorithm, err := jwt.NewWithClaims(jwt.SigningMethodHS512, utils.JWTClaims{
+		UserID:           42,
+		RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))},
+	}).SignedString([]byte(testJWTSecret))
 	if err != nil {
-		t.Fatalf("request failed: %v", err)
+		t.Fatalf("build HS512 token: %v", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != fiber.StatusUnauthorized {
-		t.Errorf("expected status %d, got %d", fiber.StatusUnauthorized, resp.StatusCode)
-	}
-}
-
-func TestJWTMiddleware_ValidToken_SetsUserIDInLocals(t *testing.T) {
-	app := setupAuthTestApp()
-
-	validToken := generateTestToken(t, testJWTSecret, 42, "admin", 1*time.Hour)
-
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/protected", http.NoBody)
-	req.Header.Set("Authorization", "Bearer "+validToken)
-
-	resp, err := app.Test(req, -1)
+	endless, err := jwt.NewWithClaims(jwt.SigningMethodHS256, utils.JWTClaims{UserID: 42}).SignedString([]byte(testJWTSecret))
 	if err != nil {
-		t.Fatalf("request failed: %v", err)
+		t.Fatalf("build token without expiry: %v", err)
 	}
 
-	if resp.StatusCode != fiber.StatusOK {
-		t.Errorf("expected status %d, got %d", fiber.StatusOK, resp.StatusCode)
+	tests := []struct{ name, header string }{
+		{"missing header", ""},
+		{"scheme without a token", "Bearer"},
+		{"other scheme", "Basic " + signedToken(t, testJWTSecret, time.Hour)},
+		{"garbage token", "Bearer not.a.token"},
+		{"expired token", "Bearer " + signedToken(t, testJWTSecret, -time.Hour)},
+		{"other secret", "Bearer " + signedToken(t, "another-secret", time.Hour)},
+		{"other algorithm", "Bearer " + otherAlgorithm},
+		{"token that never expires", "Bearer " + endless},
 	}
 
-	body, _ := io.ReadAll(resp.Body)
-	defer func() { _ = resp.Body.Close() }()
-
-	var result map[string]interface{}
-	if err := json.Unmarshal(body, &result); err != nil {
-		t.Fatalf("failed to unmarshal response: %v", err)
-	}
-
-	userID, ok := result["user_id"].(float64)
-	if !ok || userID != 42 {
-		t.Errorf("expected user_id 42, got %v", result["user_id"])
-	}
-
-	role, ok := result["role"].(string)
-	if !ok || role != "admin" {
-		t.Errorf("expected role 'admin', got %v", result["role"])
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if status, _ := getProtected(t, tt.header); status != fiber.StatusUnauthorized {
+				t.Errorf("status = %d, want %d", status, fiber.StatusUnauthorized)
+			}
+		})
 	}
 }
 
-func TestJWTMiddleware_WrongSecret_Returns401(t *testing.T) {
-	app := setupAuthTestApp()
+func TestJWTMiddleware_PassesClaimsOn(t *testing.T) {
+	for _, scheme := range []string{"Bearer", "bearer"} {
+		status, claims := getProtected(t, scheme+" "+signedToken(t, testJWTSecret, time.Hour))
+		if status != fiber.StatusOK || claims.UserID != 42 || claims.Role != "admin" {
+			t.Errorf("%s: got %d with claims %d %q, want 200 with 42 admin", scheme, status, claims.UserID, claims.Role)
+		}
+	}
+}
 
-	// Sign with a different secret.
-	tokenWithWrongSecret := generateTestToken(t, "different-secret", 1, "user", 1*time.Hour)
+func TestClaims_WithoutMiddleware(t *testing.T) {
+	app := fiber.New()
+	app.Get("/", func(c fiber.Ctx) error {
+		_, err := Claims(c)
+		return err
+	})
 
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/protected", http.NoBody)
-	req.Header.Set("Authorization", "Bearer "+tokenWithWrongSecret)
-
-	resp, err := app.Test(req, -1)
+	resp, err := app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody))
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != fiber.StatusUnauthorized {
-		t.Errorf("expected status %d, got %d", fiber.StatusUnauthorized, resp.StatusCode)
-	}
-}
-
-func TestJWTMiddleware_MalformedAuthHeader_Returns401(t *testing.T) {
-	app := setupAuthTestApp()
-
-	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/protected", http.NoBody)
-	req.Header.Set("Authorization", "NotBearer sometoken")
-
-	resp, err := app.Test(req, -1)
-	if err != nil {
-		t.Fatalf("request failed: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	// The middleware checks for "Bearer" prefix; "NotBearer" should still
-	// attempt to parse but fail since it is not a valid JWT.
-	if resp.StatusCode != fiber.StatusUnauthorized {
-		t.Errorf("expected status %d, got %d", fiber.StatusUnauthorized, resp.StatusCode)
+		t.Errorf("status = %d, want %d", resp.StatusCode, fiber.StatusUnauthorized)
 	}
 }

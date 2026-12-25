@@ -7,10 +7,8 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-var (
-	// ErrInvalidToken is returned when the token is invalid or cannot be parsed.
-	ErrInvalidToken = errors.New("invalid or expired token")
-)
+// ErrInvalidToken is returned when the token is invalid or cannot be parsed.
+var ErrInvalidToken = errors.New("invalid or expired token")
 
 // JWTClaims represents the custom claims embedded in a JWT token.
 type JWTClaims struct {
@@ -21,12 +19,13 @@ type JWTClaims struct {
 
 // GenerateToken creates a signed JWT token for the given user.
 func GenerateToken(userID uint, role, secret string, expiry time.Duration) (string, error) {
+	now := time.Now()
 	claims := JWTClaims{
 		UserID: userID,
 		Role:   role,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(expiry)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			ExpiresAt: jwt.NewNumericDate(now.Add(expiry)),
+			IssuedAt:  jwt.NewNumericDate(now),
 		},
 	}
 
@@ -36,20 +35,16 @@ func GenerateToken(userID uint, role, secret string, expiry time.Duration) (stri
 
 // ValidateToken parses and validates a JWT token string, returning the claims.
 func ValidateToken(tokenString, secret string) (*JWTClaims, error) {
-	token, err := jwt.ParseWithClaims(tokenString, &JWTClaims{}, func(t *jwt.Token) (interface{}, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, ErrInvalidToken
-		}
-		return []byte(secret), nil
-	})
+	claims := &JWTClaims{}
+	_, err := jwt.ParseWithClaims(
+		tokenString,
+		claims,
+		func(*jwt.Token) (any, error) { return []byte(secret), nil },
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithExpirationRequired(),
+	)
 	if err != nil {
 		return nil, ErrInvalidToken
 	}
-
-	claims, ok := token.Claims.(*JWTClaims)
-	if !ok || !token.Valid {
-		return nil, ErrInvalidToken
-	}
-
 	return claims, nil
 }
